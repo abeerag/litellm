@@ -431,7 +431,7 @@ def direct(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, 
 def _answered_so_before(case: tuple[str, str, str, str]) -> bool:
     """A bearer token never met the connect check; only a refused modern call with arguments lost its 401."""
     method, protocol, caller, state = case
-    refused_alike: Final = method.startswith("tools/call") and (method, protocol) != ("tools/call", MODERN)
+    refused_alike: Final = (method, protocol) != ("tools/call", MODERN)
     return caller == "bearer-token" and (state == "accepted-cold" or (state == "rejected-cold" and refused_alike))
 
 
