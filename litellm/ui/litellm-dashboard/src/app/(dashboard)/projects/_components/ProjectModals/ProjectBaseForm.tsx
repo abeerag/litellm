@@ -27,6 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { teamsUserCanAssign } from "@/utils/roles";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 const toOptionalNumber = (raw: string): number | undefined => {
   if (raw.trim() === "") return undefined;
@@ -51,6 +52,7 @@ export function ProjectBaseForm({ form, advancedOpen, onAdvancedOpenChange }: Pr
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
   const [modelsToPick, setModelsToPick] = useState<string[]>([]);
   const [guardrailsList, setGuardrailsList] = useState<string[]>([]);
+  const usableOnly = useRolesEnabled();
 
   const modelLimits = useFieldArray({ control: form.control, name: "modelLimits" });
   const metadata = useFieldArray({ control: form.control, name: "metadata" });
@@ -67,18 +69,22 @@ export function ProjectBaseForm({ form, advancedOpen, onAdvancedOpenChange }: Pr
   const isBlocked = useWatch({ control: form.control, name: "isBlocked" });
 
   useEffect(() => {
+    let replaced = false;
     const fetchGuardrails = async () => {
       if (!accessToken) return;
       try {
-        const response = await getGuardrailsList(accessToken);
+        const response = await getGuardrailsList(accessToken, usableOnly);
         const names = response.guardrails.map((g: { guardrail_name: string }) => g.guardrail_name);
-        setGuardrailsList(names);
+        if (!replaced) setGuardrailsList(names);
       } catch (error) {
         console.error("Failed to fetch guardrails:", error);
       }
     };
     fetchGuardrails();
-  }, [accessToken]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, usableOnly]);
 
   useEffect(() => {
     if (teamIdValue && teams) {

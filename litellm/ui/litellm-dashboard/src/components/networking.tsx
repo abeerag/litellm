@@ -3601,9 +3601,10 @@ export const testMCPSemanticFilter = async (accessToken: string, model: string, 
   }
 };
 
-export const getGuardrailsList = async (accessToken: string) => {
+export const getGuardrailsList = async (accessToken: string, usableOnly?: boolean) => {
   try {
-    const v2Url = proxyBaseUrl ? `${proxyBaseUrl}/v2/guardrails/list` : `/v2/guardrails/list`;
+    const query = usableOnly ? "?usable_only=true" : "";
+    const v2Url = proxyBaseUrl ? `${proxyBaseUrl}/v2/guardrails/list${query}` : `/v2/guardrails/list${query}`;
     const response = await fetch(v2Url, {
       method: "GET",
       headers: {

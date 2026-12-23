@@ -15,6 +15,7 @@ import type { Policy } from "@/components/policies/types";
 import type { Tag } from "@/components/tag_management/types";
 import type { VectorStore } from "@/components/vector_store_management/types";
 import { fetchAvailableAgents, type Agent } from "../../llm_calls/fetch_agents";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 export type PickerOption = Readonly<{ value: string; label: string; description?: string }>;
 
@@ -97,10 +98,14 @@ export function usePlaygroundAgents(requestKey: string | null, proxyBaseUrl: str
 }
 
 export function useGuardrailOptions(uiToken: string | null) {
+  const usableOnly = useRolesEnabled();
   return useQuery<readonly PickerOption[]>({
-    queryKey: ["playground", "guardrails", uiToken],
+    queryKey: ["playground", "guardrails", uiToken, usableOnly],
     queryFn: async () => {
-      const response: { guardrails?: { guardrail_name?: string | null }[] } = await getGuardrailsList(uiToken ?? "");
+      const response: { guardrails?: { guardrail_name?: string | null }[] } = await getGuardrailsList(
+        uiToken ?? "",
+        usableOnly,
+      );
       return (response.guardrails ?? []).flatMap((guardrail) =>
         guardrail.guardrail_name ? [{ value: guardrail.guardrail_name, label: guardrail.guardrail_name }] : [],
       );

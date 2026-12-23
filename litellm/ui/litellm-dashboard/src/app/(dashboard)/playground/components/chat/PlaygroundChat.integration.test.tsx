@@ -14,6 +14,9 @@ import { setSecureItem } from "@/utils/secureStorage";
 import { fetchClient } from "@/lib/http/api";
 import { PlaygroundChat } from "./PlaygroundChat";
 
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock("@/app/(dashboard)/hooks/useCan", () => ({ default: () => true }));
 
 vi.mock("@/lib/http/api", async (importOriginal) => {

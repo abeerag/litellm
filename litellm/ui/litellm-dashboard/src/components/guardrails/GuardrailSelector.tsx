@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Guardrail } from "./types";
 import { getGuardrailsList } from "../networking";
 import { MultiSelect } from "@/components/shared/MultiSelect";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 interface GuardrailSelectorProps {
   onChange: (selectedGuardrails: string[]) => void;
@@ -16,15 +17,17 @@ const GuardrailSelector: React.FC<GuardrailSelectorProps> = ({ onChange, value, 
   const { t } = useTranslation();
   const [guardrails, setGuardrails] = useState<Guardrail[]>([]);
   const [loading, setLoading] = useState(false);
+  const usableOnly = useRolesEnabled();
 
   useEffect(() => {
+    let replaced = false;
     const fetchGuardrails = async () => {
       if (!accessToken) return;
 
       setLoading(true);
       try {
-        const response = await getGuardrailsList(accessToken);
-        if (response.guardrails) {
+        const response = await getGuardrailsList(accessToken, usableOnly);
+        if (response.guardrails && !replaced) {
           setGuardrails(response.guardrails);
         }
       } catch (error) {
@@ -35,7 +38,10 @@ const GuardrailSelector: React.FC<GuardrailSelectorProps> = ({ onChange, value, 
     };
 
     fetchGuardrails();
-  }, [accessToken]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, usableOnly]);
 
   const handleGuardrailChange = (selectedValues: string[]) => {
     onChange(selectedValues);

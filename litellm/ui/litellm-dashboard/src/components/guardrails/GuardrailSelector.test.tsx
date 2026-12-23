@@ -4,6 +4,10 @@ import * as networking from "../networking";
 import GuardrailSelector from "./GuardrailSelector";
 
 vi.mock("../networking");
+const rolesEnabled = vi.hoisted(() => ({ value: false }));
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => rolesEnabled.value,
+}));
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,
@@ -25,6 +29,7 @@ describe("GuardrailSelector", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    rolesEnabled.value = false;
   });
 
   it("should load guardrails from API when component mounts", async () => {
@@ -51,7 +56,16 @@ describe("GuardrailSelector", () => {
 
     // Verify API was called with correct token
     await waitFor(() => {
-      expect(networking.getGuardrailsList).toHaveBeenCalledWith(mockAccessToken);
+      expect(networking.getGuardrailsList).toHaveBeenCalledWith(mockAccessToken, false);
     });
+  });
+
+  it("asks only for guardrails the person can run while roles are on", async () => {
+    rolesEnabled.value = true;
+    vi.mocked(networking.getGuardrailsList).mockResolvedValue({ guardrails: [] });
+
+    render(<GuardrailSelector accessToken={mockAccessToken} onChange={mockOnChange} value={[]} />);
+
+    await waitFor(() => expect(networking.getGuardrailsList).toHaveBeenCalledWith(mockAccessToken, true));
   });
 });

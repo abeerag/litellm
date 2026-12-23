@@ -28,6 +28,9 @@ import { apiClient, modelCostMap, modelCreateCall, testAutoRouterRouting } from 
 import { ModelGroup } from "@/components/llm_calls/fetch_models";
 import { AutoRouterPreset, getRequiredModelsInPreset } from "@/lib/autorouter_presets";
 import { BUNDLED_PRESETS, LOADED_PRESETS_QUERY, useAutoRouterPresets } from "../../../tests/mocks/autoRouterPresets";
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock(
   "@/app/(dashboard)/hooks/autoRouter/useComplexityScorerDefaults",
   async () => await import("../../../tests/mocks/complexityScorerDefaults"),

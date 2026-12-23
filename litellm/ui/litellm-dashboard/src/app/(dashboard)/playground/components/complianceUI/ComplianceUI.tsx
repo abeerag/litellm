@@ -52,6 +52,7 @@ import type { ParseKeys, TFunction } from "i18next";
 import Papa from "papaparse";
 import { Trans, useTranslation } from "react-i18next";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 const CATEGORY_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   lock: Lock,
@@ -158,6 +159,7 @@ export default function ComplianceUI({
 
   const [policyValueToLabel, setPolicyValueToLabel] = useState<Map<string, string>>(new Map());
   const [guardrailOptions, setGuardrailOptions] = useState<GuardrailOption[]>([]);
+  const usableOnly = useRolesEnabled();
   const [selectedPolicies, setSelectedPolicies] = useState<string[]>([]);
   const [selectedGuardrails, setSelectedGuardrails] = useState<string[]>([]);
   const [showGuardrailDropdown, setShowGuardrailDropdown] = useState(false);
@@ -191,23 +193,28 @@ export default function ComplianceUI({
   }, []);
 
   useEffect(() => {
+    let replaced = false;
     if (!accessToken) return;
     const fetchGuardrails = async () => {
       try {
-        const guardrailsRes = await getGuardrailsList(accessToken).catch(() => ({ guardrails: [] }));
-        setGuardrailOptions(
-          (guardrailsRes.guardrails || []).map((g: { guardrail_name: string }) => ({
-            id: g.guardrail_name,
-            name: g.guardrail_name,
-            type: "litellm_content_filter",
-          })),
-        );
+        const guardrailsRes = await getGuardrailsList(accessToken, usableOnly).catch(() => ({ guardrails: [] }));
+        if (!replaced)
+          setGuardrailOptions(
+            (guardrailsRes.guardrails || []).map((g: { guardrail_name: string }) => ({
+              id: g.guardrail_name,
+              name: g.guardrail_name,
+              type: "litellm_content_filter",
+            })),
+          );
       } catch {
         setGuardrailOptions([]);
       }
     };
     fetchGuardrails();
-  }, [accessToken]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, usableOnly]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });

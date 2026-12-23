@@ -9,6 +9,9 @@ import { EMPTY_DAILY_ACTIVITY_RESPONSE } from "./UsagePage/dailyActivityApi";
 import { toast } from "@/lib/toast";
 import * as networking from "./networking";
 import { useUserLookup } from "@/app/(dashboard)/hooks/users/useUsers";
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock("./model_info/KubernetesPodsCard", () => ({
   default: ({ modelId }: { modelId: string }) => <div data-testid="kubernetes-pods-card">{modelId}</div>,
 }));

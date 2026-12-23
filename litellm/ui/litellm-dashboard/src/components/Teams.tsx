@@ -78,6 +78,7 @@ import { normalizeTeamModelSelection } from "./team/teamModelAccess";
 import { ModelSelect } from "./ModelSelect/ModelSelect";
 import { StorePromptsToggle } from "./common_components/StorePromptsToggle";
 import { codeSamples } from "@/i18n/untranslated/codeSamples";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 const SUPPRESSED_BY_DESCRIPTION = "";
 
@@ -288,6 +289,7 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
   const [isTeamDeleting, setIsTeamDeleting] = useState(false);
   // Add this state near the other useState declarations
   const [guardrailsList, setGuardrailsList] = useState<string[]>([]);
+  const usableOnly = useRolesEnabled();
   const controlPlane = useControlPlane();
   const canViewPolicies = useCan("viewPolicies") && !controlPlane;
   const [policiesList, setPoliciesList] = useState<string[]>([]);
@@ -317,15 +319,16 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
 
   // Add this useEffect to fetch guardrails
   useEffect(() => {
+    let replaced = false;
     const fetchGuardrails = async () => {
       try {
         if (accessToken == null) {
           return;
         }
 
-        const response = await getGuardrailsList(accessToken);
+        const response = await getGuardrailsList(accessToken, usableOnly);
         const guardrailNames = response.guardrails.map((g: { guardrail_name: string }) => g.guardrail_name);
-        setGuardrailsList(guardrailNames);
+        if (!replaced) setGuardrailsList(guardrailNames);
       } catch (error) {
         console.error("Failed to fetch guardrails:", error);
       }
@@ -347,7 +350,10 @@ const Teams: React.FC<TeamProps> = ({ accessToken, userID, userRole, isViewOnly 
 
     fetchGuardrails();
     if (canViewPolicies) fetchPolicies();
-  }, [accessToken, canViewPolicies]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, canViewPolicies, usableOnly]);
 
   const openCreateTeamModal = () => {
     // Org admins must scope a team to an org, so with exactly one we preselect it.

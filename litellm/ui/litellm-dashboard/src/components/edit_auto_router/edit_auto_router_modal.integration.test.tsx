@@ -1,3 +1,6 @@
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock("@/app/(dashboard)/hooks/models/useModelCostMap", () => ({
   useModelCostMap: () => ({ data: { "typesafe/jev-latest": { litellm_provider: "typesafe", mode: "decisions" } } }),
 }));

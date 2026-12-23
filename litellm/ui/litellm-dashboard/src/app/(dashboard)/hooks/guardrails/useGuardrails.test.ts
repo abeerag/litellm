@@ -6,6 +6,10 @@ import { useGuardrails } from "./useGuardrails";
 import { getGuardrailsList } from "@/components/networking";
 
 // Mock the networking function
+const rolesEnabled = vi.hoisted(() => ({ value: false }));
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => rolesEnabled.value,
+}));
 vi.mock("@/components/networking", () => ({
   getGuardrailsList: vi.fn(),
 }));
@@ -41,6 +45,7 @@ describe("useGuardrails", () => {
 
     // Reset all mocks
     vi.clearAllMocks();
+    rolesEnabled.value = false;
 
     // Set default mock for useAuthorized (enabled state)
     mockUseAuthorized.mockReturnValue({
@@ -76,7 +81,7 @@ describe("useGuardrails", () => {
 
     expect(result.current.data?.guardrails.map((g) => g.guardrail_name)).toEqual(expectedGuardrailNames);
     expect(result.current.error).toBeNull();
-    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token");
+    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token", false);
     expect(getGuardrailsList).toHaveBeenCalledTimes(1);
   });
 
@@ -100,7 +105,7 @@ describe("useGuardrails", () => {
 
     expect(result.current.error).toEqual(testError);
     expect(result.current.data).toBeUndefined();
-    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token");
+    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token", false);
     expect(getGuardrailsList).toHaveBeenCalledTimes(1);
   });
 
@@ -212,7 +217,7 @@ describe("useGuardrails", () => {
       expect(result.current.isLoading).toBe(false);
     });
 
-    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token");
+    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token", false);
     expect(getGuardrailsList).toHaveBeenCalledTimes(1);
   });
 
@@ -229,7 +234,7 @@ describe("useGuardrails", () => {
     });
 
     expect(result.current.data?.guardrails).toEqual([]);
-    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token");
+    expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token", false);
   });
 
   it("should handle network timeout error", async () => {
@@ -291,5 +296,15 @@ describe("useGuardrails", () => {
 
     expect(result.current.data?.globalGuardrailNames).toEqual(new Set(["global-guard-a", "global-guard-b"]));
     expect(result.current.data?.optionalGuardrailNames).toEqual(new Set(["optional-guard-a", "optional-guard-b"]));
+  });
+
+  it("asks only for guardrails the person can run while roles are on", async () => {
+    rolesEnabled.value = true;
+    (getGuardrailsList as any).mockResolvedValue(mockGuardrailsResponse);
+
+    renderHook(() => useGuardrails(), { wrapper });
+
+    await waitFor(() => expect(getGuardrailsList).toHaveBeenCalledWith("test-access-token", true));
+    expect(getGuardrailsList).toHaveBeenCalledTimes(1);
   });
 });

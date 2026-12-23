@@ -19,6 +19,9 @@ import {
 import Teams from "./Teams";
 import { chooseSelectOption } from "../../tests/test-utils";
 
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock("./mcp_server_management/MCPServerSelector", () => ({
   default: ({
     onChange,

@@ -117,6 +117,7 @@ import { keyCreateDefaults } from "./key-create-form/mapper";
 import { createKeySchema } from "./key-create-form/schema";
 import { simplifyKeyGenerateError } from "./utils";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 const GENERATE_KEY_EXCLUDED_FIELDS = [
   "key_alias",
@@ -344,6 +345,7 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   const [hasPrefilled, setHasPrefilled] = useState(false);
   const [pendingPrefillModels, setPendingPrefillModels] = useState<string[] | null>(null);
   const [guardrailsList, setGuardrailsList] = useState<string[]>([]);
+  const usableOnly = useRolesEnabled();
   const [policiesList, setPoliciesList] = useState<string[]>([]);
   const [promptsList, setPromptsList] = useState<string[]>([]);
   const [loggingSettings, setLoggingSettings] = useState<any[]>([]);
@@ -437,11 +439,12 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
   }, [accessToken, controlPlane]);
 
   useEffect(() => {
+    let replaced = false;
     const fetchGuardrails = async () => {
       try {
-        const response = await getGuardrailsList(accessToken);
+        const response = await getGuardrailsList(accessToken, usableOnly);
         const guardrailNames = response.guardrails.map((g: { guardrail_name: string }) => g.guardrail_name);
-        setGuardrailsList(guardrailNames);
+        if (!replaced) setGuardrailsList(guardrailNames);
       } catch (error) {
         console.error("Failed to fetch guardrails:", error);
       }
@@ -469,7 +472,10 @@ const CreateKey: React.FC<CreateKeyProps> = ({ team, teams, data, addKey, autoOp
     fetchGuardrails();
     if (canViewPolicies) fetchPolicies();
     if (canViewPrompts) fetchPrompts();
-  }, [accessToken, canViewPolicies, canViewPrompts]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, canViewPolicies, canViewPrompts, usableOnly]);
 
   // Fetch possible user roles when component mounts
   useEffect(() => {

@@ -65,6 +65,7 @@ import { getDisplayModelName } from "./view_model/model_name_display";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import KubernetesPodsCard from "./model_info/KubernetesPodsCard";
 import { modelKeys } from "@/app/(dashboard)/hooks/models/useModels";
+import { useRolesEnabled } from "@/app/(dashboard)/hooks/uiSettings/useRolesEnabled";
 
 interface ModelInfoViewProps {
   modelId: string;
@@ -106,6 +107,7 @@ export default function ModelInfoView({
   const [autoRouterTestId, setAutoRouterTestId] = useState(0);
   const [autoRouterTestTargets, setAutoRouterTestTargets] = useState<AutoRouterTestTarget[]>([]);
   const [guardrailsList, setGuardrailsList] = useState<string[]>([]);
+  const usableOnly = useRolesEnabled();
   const [tagsList, setTagsList] = useState<Record<string, Tag>>({});
   const [credentialsList, setCredentialsList] = useState<CredentialItem[]>([]);
 
@@ -208,6 +210,7 @@ export default function ModelInfoView({
   }, [modelData, localModelData, hasChangedModelId]);
 
   useEffect(() => {
+    let replaced = false;
     const getExistingCredential = async () => {
       if (!accessToken) return;
       if (usingExistingCredential) return;
@@ -222,9 +225,9 @@ export default function ModelInfoView({
     const fetchGuardrails = async () => {
       if (!accessToken) return;
       try {
-        const response = await getGuardrailsList(accessToken);
+        const response = await getGuardrailsList(accessToken, usableOnly);
         const guardrailNames = response.guardrails.map((g: { guardrail_name: string }) => g.guardrail_name);
-        setGuardrailsList(guardrailNames);
+        if (!replaced) setGuardrailsList(guardrailNames);
       } catch (error) {
         console.error("Failed to fetch guardrails:", error);
       }
@@ -254,7 +257,10 @@ export default function ModelInfoView({
     fetchGuardrails();
     fetchTags();
     fetchCredentials();
-  }, [accessToken, modelId]);
+    return () => {
+      replaced = true;
+    };
+  }, [accessToken, modelId, usableOnly]);
 
   const handleReuseCredential = async (values: any) => {
     if (!accessToken) return;

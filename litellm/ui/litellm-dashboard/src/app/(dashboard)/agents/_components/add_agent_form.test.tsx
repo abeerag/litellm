@@ -6,6 +6,9 @@ import AddAgentForm from "./add_agent_form";
 import * as networking from "@/components/networking";
 import type { AgentCreateInfo } from "@/components/networking";
 
+vi.mock("@/app/(dashboard)/hooks/uiSettings/useRolesEnabled", () => ({
+  useRolesEnabled: () => false,
+}));
 vi.mock("@/components/networking", () => ({
   createAgentCall: vi.fn(),
   getProxyBaseUrl: vi.fn(() => "http://gw.test:4000/"),
