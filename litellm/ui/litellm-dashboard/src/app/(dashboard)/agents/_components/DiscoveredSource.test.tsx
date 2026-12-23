@@ -7,7 +7,7 @@ import type { Source } from "./discoveryTypes";
 
 const source = {
   provider: "aws_agentcore" as const,
-  identity_ref: "qa",
+  credential_name: "qa",
   interval_seconds: 300,
   source_id: "00000000-0000-4000-8000-000000000001",
   name: "Finance",
@@ -17,9 +17,7 @@ const source = {
   state: "active" as const,
   due: "2026-12-18T12:00:00Z",
   attempted: null,
-  successful_start: null,
   successful_finish: null,
-  sync_requested: null,
   result: null,
   error: null,
   eligible: null,

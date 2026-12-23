@@ -19,7 +19,6 @@ const source = {
   name: "Finance",
   scope: "production",
   state: "active",
-  sync_requested: null,
   inventory_revision: 1,
 };
 const registeredAs = (name: string, version: string | null = null) => ({

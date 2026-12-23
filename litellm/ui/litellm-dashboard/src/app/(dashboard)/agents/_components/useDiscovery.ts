@@ -27,7 +27,7 @@ const filters = {
 const version = ({ sources, stopped }: Health) =>
   JSON.stringify([stopped, sources.map((s) => [s.source_id, s.state, s.inventory_revision, s.stale])]);
 
-/** A sync confirmation stays until a read started after it shows the request left the queue. */
+/** A sync confirmation stays until a read started after it shows that a check has started since the click. */
 function useSyncRequests(token: string, onAccessLost: () => void) {
   const reads = useRef(0);
   const [results, setResults] = useState<Readonly<Record<string, SyncResult>>>({});
@@ -36,12 +36,18 @@ function useSyncRequests(token: string, onAccessLost: () => void) {
   /** Call before sending a read, then hand its answer to the returned function. */
   const beginRead = useCallback(() => {
     const read = ++reads.current;
-    return ({ sources, stopped }: Health) => {
-      const queued = new Set(sources.filter((s) => !stopped && s.sync_requested).map((s) => s.source_id));
+    return ({ sources }: Health) => {
+      const byId = new Map(sources.map((s) => [s.source_id, s]));
+      // A check asked for starts no earlier than `eligible`. A stopped or inactive source has none.
+      const queued = (id: string, eligible: string) => {
+        const source = byId.get(id);
+        if (!source?.eligible) return false;
+        return !source.attempted || Date.parse(source.attempted) < Date.parse(eligible);
+      };
       setResults((old) =>
         Object.fromEntries(
           Object.entries(old).filter(
-            ([id, result]) => read <= result.after || ("eligible" in result && queued.has(id)),
+            ([id, result]) => read <= result.after || ("eligible" in result && queued(id, result.eligible)),
           ),
         ),
       );

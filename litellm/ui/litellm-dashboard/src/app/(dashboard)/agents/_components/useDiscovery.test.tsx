@@ -15,7 +15,8 @@ const source = {
   name: "Finance",
   scope: "production",
   state: "active",
-  sync_requested: null,
+  eligible: "2026-12-18T12:00:00Z",
+  attempted: null,
   inventory_revision: 1,
 };
 const registeredAs = (name: string) => ({ status: "registered", agents: [{ name, version: null }], reason: null });
@@ -245,15 +246,16 @@ describe("useDiscovery", () => {
     expect(queued()).toEqual(answered);
     await act(async () => finish(Response.json(first)));
     expect(queued()).toEqual(answered);
-    pollFinds(request, {
-      ...first,
-      sources: [{ ...source, sync_requested: "2026-12-18T12:00:00Z", stale: "overdue" }],
-    });
+    const waiting = { ...source, eligible: "2026-12-18T12:10:00Z", attempted: "2026-12-18T12:00:00.000001Z" };
+    pollFinds(request, { ...first, sources: [{ ...waiting, stale: "overdue" }] });
     await waitFor(() => expect(result.current.page?.sources[0].stale).toBe("overdue"));
     expect(queued()).toEqual(answered);
-    pollFinds(request, { ...first, sources: [{ ...source, scanning: true }] });
+    // The check that was running at the click still is.
+    pollFinds(request, { ...first, sources: [{ ...waiting, scanning: true }] });
     await waitFor(() => expect(result.current.page?.sources[0].scanning).toBe(true));
-    expect(queued()).toBeUndefined();
+    expect(queued()).toEqual(answered);
+    pollFinds(request, { ...first, sources: [{ ...waiting, scanning: true, attempted: "2026-12-18T12:10:00.5Z" }] });
+    await waitFor(() => expect(queued()).toBeUndefined());
   });
 
   it("keeps confirmations for each waiting source until its request leaves the queue", async () => {
@@ -272,12 +274,13 @@ describe("useDiscovery", () => {
     expect(eligible(westId)).toBe("2026-12-18T12:20:00Z");
     expect(eligible(eastId)).toBe("2026-12-18T12:10:00Z");
     request.mockResolvedValueOnce(
-      Response.json({ ...both, sources: [source, { ...west, sync_requested: "2026-12-18T12:00:00Z" }] }),
+      Response.json({ ...both, sources: [{ ...source, attempted: "2026-12-18T12:10:01Z" }, west] }),
     );
     poll();
     await waitFor(() => expect(eligible(eastId)).toBeUndefined());
     expect(eligible(westId)).toBe("2026-12-18T12:20:00Z");
-    pollFinds(request, { ...both, stopped: true });
+    const stopped = [source, west].map((s) => ({ ...s, eligible: null }));
+    pollFinds(request, { ...both, stopped: true, sources: stopped });
     await waitFor(() => expect(eligible(westId)).toBeUndefined());
   });
 
