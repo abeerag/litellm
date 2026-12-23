@@ -147,7 +147,7 @@ async def test_a_config_credential_with_environment_references_reaches_the_child
     }
     listed: Final = [{"credential_name": name, "credential_values": values, "credential_info": {}}]
     proxy_config: Final = ProxyConfig()
-    config: Final = proxy_config._check_for_os_environ_vars({"credential_list": listed})  # pyright: ignore[reportPrivateUsage]
+    config: Final = proxy_config._check_for_os_environ_vars({"credential_list": listed})  # pyright: ignore[reportPrivateUsage]  # how startup reads os.environ/ values
     monkeypatch.setattr(litellm, "credential_list", proxy_config.load_credential_list(config))
     source: Final = await create(store, AWS.model_copy(update={"credential_name": name}))
     scans: Final = Scans()
