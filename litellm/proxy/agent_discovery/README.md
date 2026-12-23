@@ -29,9 +29,9 @@ credential_list:
    | --- | --- | --- |
    | AWS | `aws_access_key_id`, `aws_secret_access_key` and, for temporary keys, `aws_session_token` | Identity verification, AgentCore runtime list and detail reads. Inventory includes runtimes in transitional and failed states, so check readiness in AWS before using one |
    | Foundry | `tenant_id`, `client_id`, `client_secret` | Agent listing in the project |
-   | Vertex AI | `vertex_credentials`: a service account key, as JSON text or as the path of a file on every replica | Project lookup and reasoning engine listing |
+   | Vertex AI | `vertex_credentials`: a service account key, as a JSON object, as JSON text or as the path of a file on every replica | Project lookup and reasoning engine listing |
 
-   Other ways of signing in, such as an AWS role or Google workload identity, are not supported, and a scan never uses the proxy's own cloud access. A credential that is missing or incomplete refuses a new source, and a scan of an existing one reports `denied` and keeps the last list. In `config.yaml`, `os.environ/NAME` is read when the proxy starts. A value saved through the API that starts with `os.environ/` is refused.
+   Other ways of signing in, such as an AWS role or Google workload identity, are not supported, and a scan never falls back to the proxy's own cloud access. A credential that is missing or incomplete refuses a new source, and a scan of an existing one reports `denied` and keeps the last list. `os.environ/NAME` works as it does for models, in `config.yaml` and in a credential an administrator saves, and a name that isn't set is refused.
 
    Each scan reads a saved credential from the database, so a rotated key is used by the next scan on every replica. A deleted credential can stay usable on another replica that still holds a copy, as it can for models: that copy is dropped at the next reload when `store_model_in_db` is on, and at restart otherwise.
 
