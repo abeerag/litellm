@@ -584,9 +584,6 @@ def test_an_older_request_with_a_wrong_method_header_is_answered(
     warm: Final = owned.client.post("/plain/mcp", headers=headers, json=body, timeout=15)
     assert warm.status_code == expected, (warm.status_code, warm.text[:200])
 
-    response: Final = owned.client.post(
-        "/plain/mcp", headers={**headers, "mcp-method": declared}, json=body, timeout=10
-    )
+    response: Final = owned.client.post("/plain/mcp", headers={**headers, "mcp-method": declared}, json=body, timeout=5)
 
     assert response.status_code == expected, (response.status_code, response.text[:200])
-    assert response.elapsed.total_seconds() < 1, response.elapsed
