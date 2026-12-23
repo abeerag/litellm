@@ -1661,7 +1661,7 @@ def _sessions(monkeypatch: pytest.MonkeyPatch, **openers: _Caller) -> Iterator[d
     from litellm.proxy.mcp_server import server as mcp_gateway
 
     instances: Final = {session: SimpleNamespace(terminate=AsyncMock()) for session in openers}
-    monkeypatch.setattr(mcp_gateway, "session_manager_stateful", SimpleNamespace(_server_instances=instances))
+    monkeypatch.setattr(mcp_gateway, "session_manager_stateful", SimpleNamespace(_server_instances=instances, max_sessions=None))
     with patch.dict(
         mcp_gateway._stateful_session_owners,
         {session: caller.owner() for session, caller in openers.items()},

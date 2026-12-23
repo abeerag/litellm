@@ -412,7 +412,7 @@ def direct(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, 
                     "general_settings": {
                         "master_key": master,
                         "store_model_in_db": False,
-                        "mcp_advertised_versions": ["2025-11-25", MODERN],
+                        "mcp_advertised_versions": ["2025-03-26", "2025-06-18", "2025-11-25", MODERN],
                     },
                 }
             )
