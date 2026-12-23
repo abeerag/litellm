@@ -37,6 +37,7 @@ _NOT_FOR_LIMITED_KEYS: Final = frozenset(
         Permission.MCP_SERVER_METADATA_UPDATE,
         Permission.MCP_SUBMISSION_READ,
         Permission.MCP_TOOLSET_READ,
+        Permission.MCP_TOOLSET_WRITE,
         Permission.GUARDRAIL_READ,
         Permission.GUARDRAIL_TEST,
         Permission.GUARDRAIL_APPROVE,

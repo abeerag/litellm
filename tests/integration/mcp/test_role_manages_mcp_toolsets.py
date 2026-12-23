@@ -1,0 +1,109 @@
+"""What `mcp.toolset.read` shows and `mcp.toolset.write` changes."""
+
+import uuid
+from collections.abc import Iterator
+from typing import Final
+
+import pytest
+from integration._support.client import Gateway, Scenario
+from integration._support.database import read_rows, write_rows
+from integration._support.mcp_roles import holder, saved_server, two_role_proxies
+
+READ: Final = "mcp.toolset.read"
+WRITE: Final = "mcp.toolset.write"
+STORED: Final = 'SELECT toolset_name, description FROM "LiteLLM_MCPToolsetTable" WHERE toolset_id = %s'
+TAKEN: Final = {"detail": {"error": "An MCP access group already uses this name."}}
+
+
+@pytest.fixture(scope="module")
+def two_proxies(
+    session_gateway: Gateway, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[tuple[Gateway, Gateway]]:
+    yield from two_role_proxies(session_gateway, tmp_path_factory)
+
+
+def _name() -> str:
+    return f"toolset_{uuid.uuid4().hex[:12]}"
+
+
+def _created(proxy: Gateway, scenario: Scenario, key: str, **fields: object) -> str:
+    body: Final = {"toolset_name": _name(), "tools": [], **fields}
+    response: Final = proxy.request("POST", "/v1/mcp/toolset", body, key=key)
+    assert response.status_code == 201, response.text
+    toolset_id: Final = str(response.json()["toolset_id"])
+    scenario.cleanups.callback(write_rows, 'DELETE FROM "LiteLLM_MCPToolsetTable" WHERE toolset_id = %s', (toolset_id,))
+    return toolset_id
+
+
+def _listed(proxy: Gateway, key: str) -> set[str]:
+    response: Final = proxy.request("GET", "/v1/mcp/toolset", key=key)
+    assert response.status_code == 200, response.text
+    return {str(each["toolset_id"]) for each in response.json()}
+
+
+def test_read_shows_every_toolset_and_changes_none(scenario: Scenario, two_proxies: tuple[Gateway, Gateway]) -> None:
+    first, second = two_proxies
+    toolset_id: Final = _created(first, scenario, first.key)
+    reader, nobody = holder(scenario, READ), holder(scenario)
+
+    one: Final = second.request("GET", f"/v1/mcp/toolset/{toolset_id}", key=reader)
+    refused: Final = second.request("GET", f"/v1/mcp/toolset/{toolset_id}", key=nobody)
+    writes: Final = (
+        second.request("POST", "/v1/mcp/toolset", {"toolset_name": _name(), "tools": []}, key=reader),
+        second.request("PUT", "/v1/mcp/toolset", {"toolset_id": toolset_id, "description": "n"}, key=reader),
+        second.request("DELETE", f"/v1/mcp/toolset/{toolset_id}", key=reader),
+    )
+
+    assert toolset_id in _listed(second, reader)
+    assert _listed(second, nobody) == set()
+    assert (one.status_code, one.json()["toolset_id"]) == (200, toolset_id)
+    assert refused.status_code == 403, refused.text
+    assert [response.status_code for response in writes] == [403, 403, 403]
+
+
+def test_write_without_read_answers_an_edit_with_only_what_was_sent(
+    scenario: Scenario, two_proxies: tuple[Gateway, Gateway]
+) -> None:
+    first, second = two_proxies
+    writer: Final = holder(scenario, WRITE)
+    server_id: Final = saved_server(first, scenario)
+    toolset_id: Final = _created(
+        first,
+        scenario,
+        writer,
+        description="kept by the store",
+        tools=[{"server_id": server_id, "tool_name": "search"}],
+    )
+    name: Final = _name()
+
+    edited: Final = second.request(
+        "PUT", "/v1/mcp/toolset", {"toolset_id": toolset_id, "toolset_name": name}, key=writer
+    )
+    (stored,) = read_rows(STORED, (toolset_id,))
+
+    assert edited.status_code == 200, edited.text
+    assert (edited.json()["toolset_name"], edited.json()["description"], edited.json()["tools"]) == (name, None, [])
+    assert stored == {"toolset_name": name, "description": "kept by the store"}
+    assert _listed(second, writer) == set()
+    assert second.request("GET", f"/v1/mcp/toolset/{toolset_id}", key=writer).status_code == 403
+    assert second.request("DELETE", f"/v1/mcp/toolset/{toolset_id}", key=writer).status_code == 202
+    assert read_rows(STORED, (toolset_id,)) == []
+
+
+def test_only_a_proxy_admin_gives_a_toolset_the_name_of_an_access_group(
+    scenario: Scenario, two_proxies: tuple[Gateway, Gateway]
+) -> None:
+    first, second = two_proxies
+    group: Final = f"group_{uuid.uuid4().hex[:12]}"
+    saved_server(first, scenario, mcp_access_groups=[group])
+    writer: Final = holder(scenario, READ, WRITE)
+    toolset_id: Final = _created(first, scenario, writer)
+
+    created: Final = second.request("POST", "/v1/mcp/toolset", {"toolset_name": group, "tools": []}, key=writer)
+    renamed: Final = second.request(
+        "PUT", "/v1/mcp/toolset", {"toolset_id": toolset_id, "toolset_name": group}, key=writer
+    )
+
+    assert (created.status_code, created.json()) == (409, TAKEN)
+    assert (renamed.status_code, renamed.json()) == (409, TAKEN)
+    _created(second, scenario, second.key, toolset_name=group)
