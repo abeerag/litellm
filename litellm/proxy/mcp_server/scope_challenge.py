@@ -169,10 +169,18 @@ def scope_response_from_request(request: object) -> OAuthScopeResponse | None:
     return response if isinstance(response, OAuthScopeResponse) else None
 
 
+def _serves_the_requested_method(context: ServerRequestContext[object, object]) -> bool:
+    """A 2026-07-28 request names its method in ``mcp-method``; the SDK refuses a body that disagrees."""
+    request: Final = context.request
+    return not isinstance(request, Request) or request.headers.get("mcp-method", context.method) == context.method
+
+
 async def finish_scope_response(context: ServerRequestContext[object, object], call_next: CallNext) -> HandlerResult:
     response: Final = scope_response_from_request(context.request)
     try:
         return await call_next(context)
     finally:
-        if response is not None:
+        # The SDK also runs handlers of its own on this request, such as tools/list to read a tool's schema.
+        # Only the handler of the method the client asked for answers it.
+        if response is not None and _serves_the_requested_method(context):
             response.allow()

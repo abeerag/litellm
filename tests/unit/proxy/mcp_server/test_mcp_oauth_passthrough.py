@@ -8,11 +8,14 @@ Covers:
 """
 
 import asyncio
+import contextlib
 import gzip
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from itertools import count
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -28,6 +31,11 @@ from litellm.proxy.mcp_server.discoverable_endpoints import (
     _OAUTH_METADATA_CACHE,
     _OAUTH_METADATA_FETCH_LOCKS,
     _build_oauth_protected_resource_response,
+)
+from litellm.proxy.mcp_server.scope_challenge import (
+    SCOPE_RESPONSE_KEY,
+    OAuthScopeResponse,
+    finish_scope_response,
 )
 from litellm.types.mcp import MCPAuth
 from litellm.types.mcp_server.mcp_server_manager import MCPServer
@@ -1395,3 +1403,436 @@ async def test_delegate_dashboard_retries_default_metadata_at_first_cooldown(
             assert recovered.effective_token_url == origin + "/token"
             assert not recovered.needs_registration_discovery
             assert requests == ["/metadata", "/metadata", "/.well-known/oauth-authorization-server"]
+
+
+UPSTREAM_MCP_URL: Final = "https://upstream.example.com/mcp"
+UPSTREAM_CHALLENGE: Final = (
+    'Bearer resource_metadata="https://upstream.example.com/.well-known/oauth-protected-resource"'
+)
+
+
+async def _initialize_true_passthrough_server(
+    headers: Mapping[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    server_fields: Mapping[str, object] = MappingProxyType({}),
+    path: str = "/listed_header/mcp",
+) -> httpx.Response:
+    from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+
+    from litellm.proxy.mcp_server import server as mcp_gateway
+    from litellm.proxy.mcp_server.mcp_server_manager import global_mcp_server_manager
+
+    upstream: Final = MCPServer(
+        server_id="listed-header",
+        name="listed_header",
+        server_name="listed_header",
+        alias="listed_header",
+        url=UPSTREAM_MCP_URL,
+        transport=MCPTransport.http,
+        auth_type=MCPAuth.true_passthrough,
+        allow_all_keys=True,
+        extra_headers=["X-API-KEY"],
+        instructions="configured, so initialize needs no upstream session",
+    ).model_copy(update=dict(server_fields))
+    monkeypatch.setitem(global_mcp_server_manager.registry, upstream.server_id, upstream)
+    monkeypatch.setattr(mcp_gateway, "_SESSION_MANAGERS_INITIALIZED", False)
+    for name, stateless in (("session_manager_stateless", True), ("session_manager_stateful", False)):
+        monkeypatch.setattr(mcp_gateway, name, StreamableHTTPSessionManager(mcp_gateway.server, stateless=stateless))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=mcp_gateway.app), base_url="http://gateway"
+        ) as client:
+            return await client.post(
+                path,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "client", "version": "1"},
+                    },
+                },
+                headers={"Accept": "application/json, text/event-stream", **headers},
+            )
+    finally:
+        await mcp_gateway.shutdown_session_managers()
+
+
+@pytest.mark.parametrize(
+    ("server_fields", "challenge"),
+    [
+        ({"spec_path": "https://upstream.example.com/openapi.json"}, UPSTREAM_CHALLENGE),
+        ({"dcr_bridge": True}, "/.well-known/oauth-protected-resource/listed_header/mcp"),
+        ({"static_headers": {"authorization": "configured"}}, UPSTREAM_CHALLENGE),
+        ({"static_headers": {"X-Tenant": "acme"}}, UPSTREAM_CHALLENGE),
+        ({"static_headers": {"X-API-KEY": "configured"}}, UPSTREAM_CHALLENGE),
+        ({"accepted_audiences": ("api://upstream",)}, UPSTREAM_CHALLENGE),
+    ],
+    ids=["openapi", "dcr-bridge", "static-authorization", "static-other", "static-same-name", "claim-checked"],
+)
+@pytest.mark.asyncio
+async def test_listed_header_keeps_the_connect_check(
+    server_fields: Mapping[str, object],
+    challenge: str,
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    respx_mock.post(UPSTREAM_MCP_URL).respond(401, headers={"www-authenticate": UPSTREAM_CHALLENGE})
+
+    response: Final = await _initialize_true_passthrough_server({"X-API-KEY": "value"}, monkeypatch, server_fields)
+
+    assert response.status_code == 401, response.text
+    assert challenge in response.headers["www-authenticate"]
+
+
+@pytest.mark.parametrize(
+    ("headers", "server_fields", "path"),
+    [
+        ({"X-API-KEY": "value"}, {}, "/listed_header/mcp"),
+        ({"x-api-key": "value"}, {}, "/mcp/listed_header"),
+    ],
+    ids=["own-url", "other-spelling"],
+)
+@pytest.mark.respx(assert_all_called=False)
+@pytest.mark.asyncio
+async def test_a_listed_header_on_the_servers_own_url_skips_the_connect_check(
+    headers: Mapping[str, str],
+    server_fields: Mapping[str, object],
+    path: str,
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    probe: Final = respx_mock.post(UPSTREAM_MCP_URL).respond(401, headers={"www-authenticate": UPSTREAM_CHALLENGE})
+
+    response: Final = await _initialize_true_passthrough_server(headers, monkeypatch, server_fields, path)
+
+    assert response.status_code == 200, response.text
+    assert probe.call_count == 0
+
+
+@pytest.mark.parametrize(
+    ("headers", "server_fields", "path"),
+    [
+        ({}, {}, "/listed_header/mcp"),
+        ({"X-API-KEY": ""}, {}, "/listed_header/mcp"),
+        ({"X-API-KEY": "   "}, {}, "/listed_header/mcp"),
+        ({"X-Unlisted": "value"}, {}, "/listed_header/mcp"),
+        ({"X-API-KEY": "value"}, {"extra_headers": None}, "/listed_header/mcp"),
+        ({"X-API-KEY": "value", "x-mcp-servers": "listed_header"}, {}, "/mcp"),
+        ({"X-Trace-Id": "t1"}, {"extra_headers": ["X-API-KEY", "X-Trace-Id"]}, "/listed_header/mcp"),
+        ({"X-API-KEY": "value"}, {"extra_headers": ["X-Trace-Id"]}, "/listed_header/mcp"),
+    ],
+    ids=["nothing", "empty", "blank", "unlisted", "no-listed-headers", "x-mcp-servers", "trace-id", "unlisted-key"],
+)
+@pytest.mark.asyncio
+async def test_the_connect_check_stays_without_a_listed_value_on_the_servers_own_url(
+    headers: Mapping[str, str],
+    server_fields: Mapping[str, object],
+    path: str,
+    respx_mock: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    respx_mock.post(UPSTREAM_MCP_URL).respond(401, headers={"www-authenticate": UPSTREAM_CHALLENGE})
+
+    response: Final = await _initialize_true_passthrough_server(headers, monkeypatch, server_fields, path)
+
+    assert (response.status_code, response.headers.get("www-authenticate")) == (401, UPSTREAM_CHALLENGE), response.text
+
+
+@pytest.mark.parametrize(
+    "scope_fields",
+    [
+        {"path": "/litellm/mcp", "root_path": "/litellm"},
+        {"path": "/mcp", "_original_path": "/listed_header/mcp"},
+        {"path": "/api/litellm/mcp/listed_header", "root_path": "/api/litellm"},
+    ],
+    ids=["under-a-root-path", "rewritten-from-a-toolset-url", "raw-path-names-no-server"],
+)
+@pytest.mark.asyncio
+async def test_the_connect_check_reads_the_servers_own_url_from_the_routed_path(
+    scope_fields: Mapping[str, str], respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.mcp_server import server as mcp_gateway
+    from litellm.proxy.mcp_server.mcp_server_manager import global_mcp_server_manager
+
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    respx_mock.post(UPSTREAM_MCP_URL).respond(401, headers={"www-authenticate": UPSTREAM_CHALLENGE})
+    upstream: Final = MCPServer(
+        server_id="listed-header",
+        name="listed_header",
+        server_name="listed_header",
+        alias="listed_header",
+        url=UPSTREAM_MCP_URL,
+        transport=MCPTransport.http,
+        auth_type=MCPAuth.true_passthrough,
+        allow_all_keys=True,
+        extra_headers=["X-API-KEY"],
+    )
+    monkeypatch.setitem(global_mcp_server_manager.registry, upstream.server_id, upstream)
+
+    with pytest.raises(HTTPException) as challenge:
+        await mcp_gateway._raise_preemptive_401_for_unauthenticated_servers(
+            scope={"type": "http", "method": "POST", "headers": [], "query_string": b"", **scope_fields},
+            mcp_servers=["listed_header"],
+            oauth2_headers=None,
+            mcp_server_auth_headers=None,
+            user_api_key_auth=UserAPIKeyAuth(),
+            client_ip=None,
+            raw_headers={"x-api-key": "value"},
+        )
+
+    assert challenge.value.headers == {"www-authenticate": UPSTREAM_CHALLENGE}
+
+
+@pytest.mark.asyncio
+async def test_a_custom_auth_caller_who_would_not_own_a_session_by_key_keeps_the_connect_check(
+    respx_mock: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litellm.proxy._types import UserAPIKeyAuth
+    from litellm.proxy.mcp_server import server as mcp_gateway
+    from litellm.proxy.mcp_server.mcp_server_manager import global_mcp_server_manager
+
+    monkeypatch.setenv("DISABLE_AIOHTTP_TRANSPORT", "True")
+    respx_mock.post(UPSTREAM_MCP_URL).respond(401, headers={"www-authenticate": UPSTREAM_CHALLENGE})
+    upstream: Final = MCPServer(
+        server_id="listed-header",
+        name="listed_header",
+        server_name="listed_header",
+        alias="listed_header",
+        url=UPSTREAM_MCP_URL,
+        transport=MCPTransport.http,
+        auth_type=MCPAuth.true_passthrough,
+        allow_all_keys=True,
+        extra_headers=["X-API-KEY"],
+    )
+    monkeypatch.setitem(global_mcp_server_manager.registry, upstream.server_id, upstream)
+
+    with pytest.raises(HTTPException) as challenge:
+        await mcp_gateway._raise_preemptive_401_for_unauthenticated_servers(
+            scope={"type": "http", "method": "POST", "headers": [], "query_string": b"", "path": "/listed_header/mcp"},
+            mcp_servers=["listed_header"],
+            oauth2_headers=None,
+            mcp_server_auth_headers=None,
+            user_api_key_auth=UserAPIKeyAuth().model_copy(update={"authenticated_by_custom_auth": True}),
+            client_ip=None,
+            raw_headers={"x-api-key": "value"},
+        )
+
+    assert challenge.value.headers == {"www-authenticate": UPSTREAM_CHALLENGE}
+
+
+BEARER: Final = "Bearer signed-in"
+
+
+@dataclass(frozen=True, slots=True)
+class _Caller:
+    api_key: str | None = None
+    bearer: str | None = None
+    litellm_key: str | None = None
+    user_id: str | None = None
+    client_ip: str = "10.0.0.1"
+
+    def request(self) -> dict[str, object]:
+        from litellm.proxy._types import UserAPIKeyAuth
+
+        sent: Final = {"x-api-key": self.api_key, "authorization": self.bearer}
+        return {
+            "user_api_key_auth": UserAPIKeyAuth(api_key=self.litellm_key, user_id=self.user_id),
+            "oauth2_headers": {"Authorization": self.bearer} if self.bearer else None,
+            "client_ip": self.client_ip,
+            "raw_headers": {name: value for name, value in sent.items() if value},
+        }
+
+    def owner(self) -> str:
+        from litellm.proxy.mcp_server.server import _owner_fingerprint_for
+
+        return _owner_fingerprint_for(**self.request())
+
+
+@contextmanager
+def _sessions(monkeypatch: pytest.MonkeyPatch, **openers: _Caller) -> Iterator[dict[str, str]]:
+    """Live sessions, each owned by the caller that opened it. Yields the owner table."""
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    instances: Final = {session: SimpleNamespace(terminate=AsyncMock()) for session in openers}
+    monkeypatch.setattr(mcp_gateway, "session_manager_stateful", SimpleNamespace(_server_instances=instances))
+    with patch.dict(
+        mcp_gateway._stateful_session_owners,
+        {session: caller.owner() for session, caller in openers.items()},
+        clear=True,
+    ):
+        yield mcp_gateway._stateful_session_owners
+
+
+async def _admit(caller: _Caller, method: str = "POST") -> int | None:
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    refusal: Final = await mcp_gateway._admit_session_caller("mine", method, **caller.request())
+    return None if refusal is None else refusal.status_code
+
+
+@pytest.mark.parametrize(
+    ("opener", "requester"),
+    [
+        (_Caller(api_key="one"), _Caller(api_key="two", bearer=BEARER)),
+        (_Caller(api_key="one"), _Caller(bearer=BEARER)),
+        (_Caller(api_key="one"), _Caller(api_key="two")),
+        (_Caller(api_key="one"), _Caller()),
+        (_Caller(api_key="one"), _Caller(api_key="one", litellm_key="virtual")),
+        (_Caller(api_key="one"), _Caller(api_key="one", litellm_key="virtual", bearer=BEARER)),
+        (_Caller(api_key="one"), _Caller(api_key="one", user_id="alice", bearer=BEARER)),
+        (_Caller(), _Caller(bearer=BEARER)),
+        (_Caller(), _Caller(api_key="one", bearer=BEARER)),
+        (_Caller(api_key="one", bearer="Bearer first"), _Caller(api_key="one", bearer=BEARER)),
+        (_Caller(litellm_key="virtual"), _Caller(api_key="one", bearer=BEARER)),
+        (_Caller(api_key="one"), _Caller(api_key="one", bearer=BEARER, client_ip="10.0.0.2")),
+        (_Caller(api_key="one"), _Caller(api_key="one", client_ip="10.0.0.2")),
+    ],
+    ids=[
+        "another-key-signs-in",
+        "bearer-without-the-key",
+        "another-key",
+        "no-credential",
+        "litellm-key",
+        "litellm-key-and-bearer",
+        "user-and-bearer",
+        "ip-owned-signs-in",
+        "ip-owned-signs-in-with-a-key",
+        "another-sign-in",
+        "litellm-key-owned",
+        "same-key-signs-in-from-another-ip",
+        "same-key-from-another-ip",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_session_stays_closed_to_anyone_but_its_key_signing_in(
+    opener: _Caller, requester: _Caller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _sessions(monkeypatch, mine=opener) as owners:
+        assert await _admit(requester) == 403
+        assert owners["mine"] == opener.owner()
+
+
+@pytest.mark.asyncio
+async def test_signing_in_takes_the_key_session_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    opener: Final = _Caller(api_key="one")
+    signed_in: Final = _Caller(api_key="one", bearer=BEARER)
+
+    with _sessions(monkeypatch, mine=opener) as owners:
+        assert await _admit(signed_in) is None
+        assert owners["mine"] == signed_in.owner()
+        assert await _admit(opener) == 403
+        assert await _admit(signed_in) is None
+
+
+@pytest.mark.asyncio
+async def test_closing_a_session_after_signing_in_needs_no_room_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    opener: Final = _Caller(api_key="one")
+    signed_in: Final = _Caller(api_key="one", bearer=BEARER)
+    monkeypatch.setattr(mcp_gateway, "_MAX_STATEFUL_SESSIONS_PER_OWNER", 1)
+
+    with _sessions(monkeypatch, mine=opener, older=signed_in) as owners:
+        assert await _admit(signed_in, method="DELETE") is None
+        assert set(owners) == {"mine", "older"}
+
+
+@pytest.mark.parametrize(("busy", "refusal"), [(True, 429), (False, None)], ids=["all-busy", "oldest-idle-evicted"])
+@pytest.mark.asyncio
+async def test_a_moved_session_counts_toward_the_new_owners_limit(
+    busy: bool, refusal: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    opener: Final = _Caller(api_key="one")
+    signed_in: Final = _Caller(api_key="one", bearer=BEARER)
+    monkeypatch.setattr(mcp_gateway, "_MAX_STATEFUL_SESSIONS_PER_OWNER", 1)
+
+    with (
+        _sessions(monkeypatch, mine=opener, older=signed_in) as owners,
+        patch.dict(mcp_gateway._stateful_session_active_request_counts, {"older": int(busy)}, clear=True),
+    ):
+        assert await _admit(signed_in) == refusal
+        assert owners == ({"mine": opener.owner(), "older": signed_in.owner()} if busy else {"mine": signed_in.owner()})
+
+
+@pytest.mark.parametrize(
+    ("meanwhile", "refusal"),
+    [(_Caller(api_key="one", bearer="Bearer first"), 403), (_Caller(api_key="one", bearer=BEARER), None), (None, None)],
+    ids=["taken-by-another-sign-in", "taken-by-the-same-sign-in", "closed"],
+)
+@pytest.mark.asyncio
+async def test_a_session_that_changes_while_it_moves_is_not_overwritten(
+    meanwhile: _Caller | None, refusal: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    expected: Final = {} if meanwhile is None else {"mine": meanwhile.owner()}
+
+    async def change_the_session(owner: str, pool: str | None = None) -> bool:
+        mcp_gateway._stateful_session_owners.clear()
+        mcp_gateway._stateful_session_owners.update(expected)
+        return True
+
+    monkeypatch.setattr(mcp_gateway, "_enforce_stateful_session_cap_for_owner", change_the_session)
+
+    with _sessions(monkeypatch, mine=_Caller(api_key="one")) as owners:
+        assert await _admit(_Caller(api_key="one", bearer=BEARER)) == refusal
+        assert owners == expected
+
+
+@pytest.mark.asyncio
+async def test_signing_in_takes_the_session_out_of_the_api_key_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litellm.proxy.mcp_server import server as mcp_gateway
+
+    signed_in: Final = _Caller(api_key="one", bearer=BEARER)
+
+    with (
+        _sessions(monkeypatch, mine=_Caller(api_key="one"), theirs=_Caller(api_key="two")) as owners,
+        patch.dict(mcp_gateway._stateful_session_pools, {"mine": "ip:shared", "theirs": "ip:shared"}, clear=True),
+    ):
+        assert await _admit(signed_in) is None
+        assert mcp_gateway._stateful_session_pools == {"theirs": "ip:shared"}
+
+        monkeypatch.setattr(mcp_gateway, "_MAX_STATEFUL_SESSIONS_PER_API_KEY_POOL", 1)
+        newcomer: Final = _Caller(api_key="three").owner()
+
+        assert await mcp_gateway._enforce_stateful_session_cap_for_owner(newcomer, "ip:shared")
+        assert owners == {"mine": signed_in.owner()}
+
+
+async def _pending_after_a_handler(declared: str | None, handled: str, raises: type[BaseException] | None) -> bool:
+    response = OAuthScopeResponse(AsyncMock(), "http://gateway", "/server/mcp", forwarded_token_server="server")
+    headers = [(b"mcp-method", declared.encode())] if declared is not None else []
+    request = Request({"type": "http", "headers": headers, SCOPE_RESPONSE_KEY: response})
+    context = SimpleNamespace(method=handled, request=request)
+
+    with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+        await finish_scope_response(context, AsyncMock(side_effect=raises))
+
+    return response.pending
+
+
+@pytest.mark.parametrize("raises", (None, RuntimeError, asyncio.CancelledError))
+@pytest.mark.asyncio
+async def test_a_listing_the_sdk_runs_for_a_call_releases_nothing(raises: type[BaseException] | None) -> None:
+    assert await _pending_after_a_handler("tools/call", "tools/list", raises)
+
+
+@pytest.mark.parametrize(
+    ("declared", "handled"),
+    (("tools/call", "tools/call"), ("tools/list", "tools/list"), (None, "tools/list"), (None, "tools/call")),
+)
+@pytest.mark.parametrize("raises", (None, RuntimeError, asyncio.CancelledError))
+@pytest.mark.asyncio
+async def test_the_requested_method_releases_the_held_response(
+    declared: str | None, handled: str, raises: type[BaseException] | None
+) -> None:
+    assert not await _pending_after_a_handler(declared, handled, raises)

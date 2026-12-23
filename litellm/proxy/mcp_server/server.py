@@ -894,6 +894,51 @@ if MCP_AVAILABLE:
             _stateful_session_pools, pool, _MAX_STATEFUL_SESSIONS_PER_API_KEY_POOL
         )
 
+    def _too_many_sessions_response() -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            content={"error": "Too Many Requests", "details": "Too many active MCP sessions for this caller."},
+        )
+
+    async def _admit_session_caller(
+        session_id: str,
+        method: str,
+        user_api_key_auth: UserAPIKeyAuth | None,
+        oauth2_headers: Mapping[str, str] | None,
+        client_ip: str | None,
+        raw_headers: Mapping[str, str] | None,
+    ) -> JSONResponse | None:
+        """The refusal for a request on ``session_id``, or None to serve it.
+
+        Only the session's owner is served. The one exception is the holder of an API-key session who has
+        since signed in: the same request without its bearer is the owner, and the sign-in takes the session over.
+        """
+        opened_by: Final = _stateful_session_owners.get(session_id)
+        requester: Final = _owner_fingerprint_for(user_api_key_auth, oauth2_headers, client_ip, raw_headers)
+        if opened_by is None or opened_by == requester:
+            return None
+        if (
+            opened_by.startswith("apikey:")
+            and requester.startswith("oauth:")
+            and _owner_fingerprint_for(user_api_key_auth, None, client_ip, raw_headers) == opened_by
+        ):
+            if method == "DELETE":
+                return None
+            if not await _enforce_stateful_session_cap_for_owner(requester):
+                return _too_many_sessions_response()
+            owner_now: Final = _stateful_session_owners.get(session_id)
+            if owner_now is None:
+                return None
+            if owner_now in (opened_by, requester):
+                _stateful_session_owners[session_id] = requester
+                _stateful_session_pools.pop(session_id, None)  # a signed-in session is no API-key session
+                return None
+        verbose_logger.warning("Rejecting MCP request: session '%s' owner mismatch.", session_id)
+        return JSONResponse(
+            status_code=403,
+            content={"error": "Forbidden", "details": "mcp-session-id is bound to a different caller."},
+        )
+
     async def _cleanup_expired_stateful_session_auth_contexts() -> None:
         while True:
             await asyncio.sleep(_STATEFUL_SESSION_IDLE_TIMEOUT_SECONDS)
@@ -2305,6 +2350,19 @@ if MCP_AVAILABLE:
                             )
                         },
                     )
+                from litellm.proxy.auth.auth_utils import get_request_route  # noqa: PLC0415  # as in the handlers
+
+                # Safe to skip: the listing and the tool call relay this upstream's own 401 to this caller.
+                # Both paths: the listing relay reads the raw one, which alone misreads a root path as a server.
+                if (
+                    all(
+                        len(_get_mcp_servers_in_path(route) or []) == 1
+                        for route in (get_request_route(StarletteRequest(scope)), _scope_path(scope))
+                    )
+                    and _only_the_caller_credential_reaches_upstream(server)
+                    and _sends_listed_api_key(server, raw_headers, user_api_key_auth)
+                ):
+                    continue
                 upstream_status, upstream_www_authenticate = await _probe_upstream_auth(server.url or "", "")
                 if upstream_status == 401 and upstream_www_authenticate:
                     raise HTTPException(
@@ -2312,6 +2370,30 @@ if MCP_AVAILABLE:
                         detail="Unauthorized",
                         headers={"www-authenticate": upstream_www_authenticate},
                     )
+
+    def _only_the_caller_credential_reaches_upstream(server: MCPServer) -> bool:
+        """Whether a listing and a tool call carry only the caller's credential and hand back its 401."""
+        from litellm.proxy.mcp_server.upstream import checks_forwarded_token  # noqa: PLC0415  # upstream imports lazily
+
+        return not (server.spec_path or server.static_headers or checks_forwarded_token(server))
+
+    def _sends_listed_api_key(
+        server: MCPServer, raw_headers: Mapping[str, str] | None, user_api_key_auth: UserAPIKeyAuth | None
+    ) -> bool:
+        """Whether an API key the server lists in ``extra_headers`` came in, and would own the caller's session."""
+        _, forwarded = operations._prepare_mcp_server_headers(
+            server=server,
+            mcp_server_auth_headers=None,
+            mcp_auth_header=None,
+            oauth2_headers=None,
+            raw_headers=dict(raw_headers) if raw_headers is not None else None,
+            user_api_key_auth=user_api_key_auth,
+        )
+        sent: Final = forwarded or {}
+        return (
+            bool(_upstream_api_keys(sent))
+            and _owner_fingerprint_for(user_api_key_auth, raw_headers=sent) != "anonymous"
+        )
 
     def _get_authorization_header_from_scope(scope: Scope) -> str | None:
         """First ``Authorization`` header value in the ASGI scope, or None."""
@@ -2872,21 +2954,16 @@ if MCP_AVAILABLE:
             # force-clean another caller's residual tracking entries via a
             # stale DELETE.
             if session_id:
-                expected_owner: Final = _stateful_session_owners.get(session_id)
-                request_owner = _owner_fingerprint_for(user_api_key_auth, oauth2_headers, _client_ip, raw_headers)
-                if expected_owner is not None and expected_owner != request_owner:
-                    verbose_logger.warning(
-                        "Rejecting MCP request: session '%s' owner mismatch.",
-                        session_id,
-                    )
-                    forbidden_response: Final = JSONResponse(
-                        status_code=403,
-                        content={
-                            "error": "Forbidden",
-                            "details": "mcp-session-id is bound to a different caller.",
-                        },
-                    )
-                    await forbidden_response(scope, receive, send)
+                refusal: Final = await _admit_session_caller(
+                    session_id,
+                    (scope.get("method") or "").upper(),
+                    user_api_key_auth,
+                    oauth2_headers,
+                    _client_ip,
+                    raw_headers,
+                )
+                if refusal is not None:
+                    await refusal(scope, receive, send)
                     return
 
             # Handle stale session IDs before choosing a target manager. Stale
@@ -2956,14 +3033,7 @@ if MCP_AVAILABLE:
                     verbose_logger.warning(
                         "Rejecting MCP initialize: caller already holds the maximum number of active stateful sessions."
                     )
-                    too_many_response: Final = JSONResponse(
-                        status_code=429,
-                        content={
-                            "error": "Too Many Requests",
-                            "details": "Too many active MCP sessions for this caller.",
-                        },
-                    )
-                    await too_many_response(scope, receive, send)
+                    await _too_many_sessions_response()(scope, receive, send)
                     return
 
             # Serialize requests on the same stateful session so concurrent
