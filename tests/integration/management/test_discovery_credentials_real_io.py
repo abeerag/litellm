@@ -226,7 +226,7 @@ async def test_a_deleted_credential_is_denied_and_recovers_when_added_back(
         {"aws_access_key_id": "id"},
         {"aws_access_key_id": "", "aws_secret_access_key": "secret"},
         {"aws_access_key_id": 7, "aws_secret_access_key": "secret"},
-        {"aws_access_key_id": "os.environ/HOME", "aws_secret_access_key": "secret"},
+        {"aws_access_key_id": "os.environ/DISCOVERY_UNSET", "aws_secret_access_key": "secret"},
         {"tenant_id": "t", "client_id": "c", "client_secret": "s"},
         None,
     ],
@@ -238,6 +238,7 @@ async def test_a_credential_that_stops_being_usable_refuses_changes_and_keeps_th
     # The proxy's own cloud access, which a scan must never fall back to.
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "proxy-own")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "proxy-own")
+    monkeypatch.delenv("DISCOVERY_UNSET", raising=False)
     monkeypatch.setattr(litellm, "credential_list", [credential(name, FIRST), credential("other", FIRST)])
     source: Final = await create(store, AWS.model_copy(update={"credential_name": name}))
     scans: Final = Scans()
@@ -344,6 +345,7 @@ async def test_no_credential_value_appears_in_logs_replies_or_child_arguments(
         return await real(*arguments, **options)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spied)
+    monkeypatch.delenv("DISCOVERY_UNSET", raising=False)
     monkeypatch.setattr(litellm, "credential_list", [credential(name, FIRST)])
     scans: Final = Scans()
     async with admin_api(store) as api:
@@ -352,7 +354,7 @@ async def test_no_credential_value_appears_in_logs_replies_or_child_arguments(
         source_id: Final = UUID(created.json()["source_id"])
         assert await scans.run(store, source_id) == ("succeeded", None)
         monkeypatch.setattr(
-            litellm, "credential_list", [credential(name, {**FIRST, "aws_access_key_id": "os.environ/HOME"})]
+            litellm, "credential_list", [credential(name, {**FIRST, "aws_access_key_id": "os.environ/DISCOVERY_UNSET"})]
         )
         assert await scans.run(store, source_id) == ("failed", "denied")
         refused: Final = await api.post("sources", json={**body, "region": "us-west-2"})
