@@ -400,7 +400,15 @@ def direct(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[Gateway, 
             yaml.safe_dump(
                 {
                     "model_list": [],
-                    "mcp_servers": {f"first{index}": server for index in range(len(CASES) + 6)},
+                    "mcp_servers": {
+                        **{f"first{index}": server for index in range(len(CASES) + 6)},
+                        "plain": {
+                            "url": upstream.wire.url + "/mcp",
+                            "transport": "http",
+                            "static_headers": {"X-API-KEY": upstream.key},
+                            "allow_all_keys": True,
+                        },
+                    },
                     "general_settings": {
                         "master_key": master,
                         "store_model_in_db": False,
@@ -546,3 +554,39 @@ def test_a_modern_call_is_answered_after_the_schema_lookup(
     else:
         assert response.status_code == 200, (response.status_code, response.text)
         assert ("not found" in response.text) if shape == "unknown-tool" else ("Acme" in response.text), response.text
+
+
+# Each is held until a handler releases it, with no forwarded-token server to time the wait out: a tool call, or
+# any body longer than the routing peek.
+PADDING: Final = {"_meta": {"padding": "x" * 200_000}}
+HELD_REQUESTS: Final = {
+    "tools/list": {"id": 1, "method": "tools/list", "params": PADDING},
+    "tools/call": {"id": 1, "method": "tools/call", "params": {"name": "plain-nothing", "arguments": {}}},
+    "initialize": {"id": 1, "method": "initialize", "params": {**INITIALIZE, **PADDING}},
+    "notification": {"method": "notifications/initialized", "params": PADDING},
+}
+
+
+@pytest.mark.parametrize("declared", ("resources/list", ""), ids=("another-method", "empty"))
+@pytest.mark.parametrize("request_name", tuple(HELD_REQUESTS))
+@pytest.mark.parametrize("version", ("2025-03-26", "2025-06-18", "2025-11-25"))
+def test_an_older_request_with_a_wrong_method_header_is_answered(
+    direct: tuple[Gateway, Upstream], version: str, request_name: str, declared: str
+) -> None:
+    owned, _ = direct
+    headers: Final = {
+        "x-litellm-api-key": owned.key,
+        "Accept": "application/json, text/event-stream",
+        "MCP-Protocol-Version": version,
+    }
+    body: Final = {"jsonrpc": "2.0", **HELD_REQUESTS[request_name]}
+    expected: Final = 202 if request_name == "notification" else 200
+    warm: Final = owned.client.post("/plain/mcp", headers=headers, json=body, timeout=15)
+    assert warm.status_code == expected, (warm.status_code, warm.text[:200])
+
+    response: Final = owned.client.post(
+        "/plain/mcp", headers={**headers, "mcp-method": declared}, json=body, timeout=10
+    )
+
+    assert response.status_code == expected, (response.status_code, response.text[:200])
+    assert response.elapsed.total_seconds() < 1, response.elapsed

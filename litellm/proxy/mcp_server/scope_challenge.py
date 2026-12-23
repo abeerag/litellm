@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Final
 
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import TypeAdapter, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -174,9 +175,17 @@ def scope_response_from_request(request: object) -> OAuthScopeResponse | None:
 
 
 def _serves_the_requested_method(context: ServerRequestContext[object, object]) -> bool:
-    """A 2026-07-28 request names its method in ``mcp-method``; the SDK refuses a body that disagrees."""
+    """Whether this handler answers what the client asked, rather than one the SDK runs for that request.
+
+    Only on the modern protocol does the SDK run handlers of its own and refuse an ``mcp-method`` header that
+    disagrees with the body. Older requests may carry anything there, so their handler always answers.
+    """
     request: Final = context.request
-    return not isinstance(request, Request) or request.headers.get("mcp-method", context.method) == context.method
+    return (
+        context.protocol_version not in MODERN_PROTOCOL_VERSIONS
+        or not isinstance(request, Request)
+        or request.headers.get("mcp-method", context.method) == context.method
+    )
 
 
 async def finish_scope_response(context: ServerRequestContext[object, object], call_next: CallNext) -> HandlerResult:

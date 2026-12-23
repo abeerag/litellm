@@ -1808,11 +1808,16 @@ async def test_signing_in_takes_the_session_out_of_the_api_key_pool(monkeypatch:
         assert owners == {"mine": signed_in.owner()}
 
 
-async def _pending_after_a_handler(declared: str | None, handled: str, raises: type[BaseException] | None) -> bool:
-    response = OAuthScopeResponse(AsyncMock(), "http://gateway", "/server/mcp", forwarded_token_server="server")
-    headers = [(b"mcp-method", declared.encode())] if declared is not None else []
+LEGACY_VERSIONS: Final = ("2025-03-26", "2025-06-18", "2025-11-25")
+
+
+async def _pending_after_a_handler(
+    version: str, declared: tuple[str, ...], handled: str, raises: type[BaseException] | None = None
+) -> bool:
+    response = OAuthScopeResponse(AsyncMock(), "http://gateway", "/server/mcp")
+    headers = [(b"mcp-method", value.encode()) for value in declared]
     request = Request({"type": "http", "headers": headers, SCOPE_RESPONSE_KEY: response})
-    context = SimpleNamespace(method=handled, request=request)
+    context = SimpleNamespace(protocol_version=version, method=handled, request=request)
 
     with contextlib.suppress(RuntimeError, asyncio.CancelledError):
         await finish_scope_response(context, AsyncMock(side_effect=raises))
@@ -1820,19 +1825,35 @@ async def _pending_after_a_handler(declared: str | None, handled: str, raises: t
     return response.pending
 
 
+@pytest.mark.parametrize("declared", (("tools/call",), ("tools/call", "tools/list"), ("",), ("TOOLS/LIST",)))
 @pytest.mark.parametrize("raises", (None, RuntimeError, asyncio.CancelledError))
 @pytest.mark.asyncio
-async def test_a_listing_the_sdk_runs_for_a_call_releases_nothing(raises: type[BaseException] | None) -> None:
-    assert await _pending_after_a_handler("tools/call", "tools/list", raises)
+async def test_a_listing_the_sdk_runs_for_a_call_releases_nothing(
+    declared: tuple[str, ...], raises: type[BaseException] | None
+) -> None:
+    assert await _pending_after_a_handler("2026-07-28", declared, "tools/list", raises)
 
 
 @pytest.mark.parametrize(
     ("declared", "handled"),
-    (("tools/call", "tools/call"), ("tools/list", "tools/list"), (None, "tools/list"), (None, "tools/call")),
+    ((("tools/call",), "tools/call"), (("tools/list", "tools/call"), "tools/list"), ((), "tools/list")),
 )
 @pytest.mark.parametrize("raises", (None, RuntimeError, asyncio.CancelledError))
 @pytest.mark.asyncio
 async def test_the_requested_method_releases_the_held_response(
-    declared: str | None, handled: str, raises: type[BaseException] | None
+    declared: tuple[str, ...], handled: str, raises: type[BaseException] | None
 ) -> None:
-    assert not await _pending_after_a_handler(declared, handled, raises)
+    assert not await _pending_after_a_handler("2026-07-28", declared, handled, raises)
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+@pytest.mark.parametrize(
+    "declared",
+    ((), ("tools/list",), ("tools/call",), ("",), ("TOOLS/LIST",), ("tools/call", "tools/list")),
+    ids=("missing", "right", "other", "empty", "upper-case", "repeated"),
+)
+@pytest.mark.asyncio
+async def test_an_older_protocol_releases_whatever_the_method_header_says(
+    version: str, declared: tuple[str, ...]
+) -> None:
+    assert not await _pending_after_a_handler(version, declared, "tools/list")
